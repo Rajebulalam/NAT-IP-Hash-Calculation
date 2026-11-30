@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CGNAT Pool Calculator</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--text:#1b2433;--muted:#5d6b82;--line:#d5dbe6;--accent:#1f4fd8;--accent-t:#fff;--ok:#0b6b3a;--okbg:#e6f5ec;--err:#b3261e;--errbg:#fdecea;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#10151f;--card:#1a2230;--text:#e8edf6;--muted:#9aa8bf;--line:#2d3a50;--accent:#6c93ff;--accent-t:#0b1020;--ok:#7ddba3;--okbg:#12301f;--err:#ff9b94;--errbg:#3a1714}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.4rem;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 18px;font-size:.95rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h2{display:flex;align-items:center;gap:10px;font-size:1.1rem;margin:0 0 4px}
+.badge{flex:none;width:28px;height:28px;border-radius:50%;background:var(--accent);color:var(--accent-t);display:inline-flex;align-items:center;justify-content:center;font-size:.9rem}
+.hint{color:var(--muted);font-size:.88rem;margin:0 0 12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+label{display:block;font-size:.85rem;font-weight:600;margin-bottom:4px}
+input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);min-width:0}
+input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+button{font:inherit;font-weight:600;padding:10px 16px;border-radius:8px;border:1px solid var(--accent);cursor:pointer;min-height:44px}
+button.primary{background:var(--accent);color:var(--accent-t)}
+button.ghost{background:transparent;color:var(--accent)}
+.out{margin-top:12px;border-radius:8px;padding:10px 12px;font-size:.95rem;overflow-wrap:anywhere;word-break:break-word;display:none}
+.out.show{display:block}
+.out.ok{background:var(--okbg);color:var(--ok)}
+.out.bad{background:var(--errbg);color:var(--err)}
+.big{font-size:1.35rem;font-weight:700;font-family:ui-monospace,Consolas,Menlo,monospace}
+.small{font-size:.85rem;opacity:.9;font-family:ui-monospace,Consolas,Menlo,monospace}
+@media (max-width:500px){
+ .wrap{padding:14px 10px 30px}
+ .card{padding:14px 12px}
+ .grid{grid-template-columns:1fr}
+ .row button{flex:1 1 100%}
+ .big{font-size:1.2rem}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>CGNAT Pool Calculator</h1>
+<p class="sub">MikroTik / Linux src-nat pool selection. Do each step separately, or copy the result into the next step.</p>
+
+<form class="card" id="f1" novalidate>
+<h2><span class="badge">1</span>Hash</h2>
+<p class="hint">Hash = jhash2([source IP, 0, 0, 0], seed = destination IP)</p>
+<div class="grid">
+<div><label for="src">Source IP (user)</label><input id="src" inputmode="decimal" autocomplete="off" placeholder="10.4.4.1"></div>
+<div><label for="dst">Destination IP</label><input id="dst" inputmode="decimal" autocomplete="off" placeholder="57.144.158.145"></div>
+</div>
+<div class="row"><button class="primary" type="submit">Calculate hash</button><button class="ghost" type="button" id="use1" hidden>Use in step 2</button></div>
+<div class="out" id="o1" role="status" aria-live="polite"></div>
+</form>
+
+<form class="card" id="f2" novalidate>
+<h2><span class="badge">2</span>Index</h2>
+<p class="hint">Index = (hash &times; pool size) &raquo; 32. Pool size: /26 = 64, /27 = 32, /25 = 128, /24 = 256.</p>
+<div class="grid">
+<div><label for="hash">Hash (decimal or 0x hex)</label><input id="hash" inputmode="text" autocomplete="off" placeholder="193264958"></div>
+<div><label for="size">Pool size (number of IPs)</label><input id="size" inputmode="numeric" autocomplete="off" value="64"></div>
+</div>
+<div class="row"><button class="primary" type="submit">Calculate index</button><button class="ghost" type="button" id="use2" hidden>Use in step 3</button></div>
+<div class="out" id="o2" role="status" aria-live="polite"></div>
+</form>
+
+<form class="card" id="f3" novalidate>
+<h2><span class="badge">3</span>Public IP</h2>
+<p class="hint">Public IP = first IP of the pool + index.</p>
+<div class="grid">
+<div><label for="pool">Pool first IP</label><input id="pool" inputmode="decimal" autocomplete="off" value="103.115.24.64"></div>
+<div><label for="idx">Index</label><input id="idx" inputmode="numeric" autocomplete="off" placeholder="2"></div>
+</div>
+<div class="row"><button class="primary" type="submit">Calculate public IP</button></div>
+<div class="out" id="o3" role="status" aria-live="polite"></div>
+</form>
+</div>
+
+<script>
+/*CORE*/
+function rol(x,k){return((x<<k)|(x>>>(32-k)))>>>0}
+function mix(a,b,c){
+ a=(a-c)>>>0;a=(a^rol(c,4))>>>0;c=(c+b)>>>0;
+ b=(b-a)>>>0;b=(b^rol(a,6))>>>0;a=(a+c)>>>0;
+ c=(c-b)>>>0;c=(c^rol(b,8))>>>0;b=(b+a)>>>0;
+ a=(a-c)>>>0;a=(a^rol(c,16))>>>0;c=(c+b)>>>0;
+ b=(b-a)>>>0;b=(b^rol(a,19))>>>0;a=(a+c)>>>0;
+ c=(c-b)>>>0;c=(c^rol(b,4))>>>0;b=(b+a)>>>0;
+ return[a,b,c]}
+function fin(a,b,c){
+ c=(c^b)>>>0;c=(c-rol(b,14))>>>0;
+ a=(a^c)>>>0;a=(a-rol(c,11))>>>0;
+ b=(b^a)>>>0;b=(b-rol(a,25))>>>0;
+ c=(c^b)>>>0;c=(c-rol(b,16))>>>0;
+ a=(a^c)>>>0;a=(a-rol(c,4))>>>0;
+ b=(b^a)>>>0;b=(b-rol(a,14))>>>0;
+ c=(c^b)>>>0;c=(c-rol(b,24))>>>0;
+ return c}
+function jhash2(k,init){            // k = 4 words, as in the Linux kernel
+ var a=(0xdeadbeef+16+init)>>>0,b=a,c=a;
+ a=(a+k[0])>>>0;b=(b+k[1])>>>0;c=(c+k[2])>>>0;
+ var m=mix(a,b,c);a=m[0];b=m[1];c=m[2];
+ a=(a+k[3])>>>0;
+ return fin(a,b,c)}
+function parseIp(s){
+ var m=/^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$/.exec(s);
+ if(!m)return null;
+ var o=[+m[1],+m[2],+m[3],+m[4]];
+ return o.some(function(x){return x>255})?null:o}
+function ipLE(o){return(o[0]+o[1]*256+o[2]*65536+o[3]*16777216)>>>0}   // little-endian word
+function ipBig(o){return(BigInt(o[0])<<24n)|(BigInt(o[1])<<16n)|(BigInt(o[2])<<8n)|BigInt(o[3])}
+function bigIp(n){return[(n>>24n)&255n,(n>>16n)&255n,(n>>8n)&255n,n&255n].join('.')}
+function calcHash(src,dst){
+ var s=parseIp(src),d=parseIp(dst);
+ if(!s)throw new Error('Source IP is not a valid IPv4 address (example 10.4.4.1).');
+ if(!d)throw new Error('Destination IP is not a valid IPv4 address (example 57.144.158.145).');
+ var sw=ipLE(s),dw=ipLE(d);
+ return{src:sw,dst:dw,hash:jhash2([sw,0,0,0],dw)}}
+function parseHash(t){
+ t=t.trim();
+ if(/^0x[0-9a-f]{1,8}$/i.test(t))return BigInt(t);
+ if(/^\d{1,10}$/.test(t)){var v=BigInt(t);if(v<=4294967295n)return v}
+ throw new Error('Hash must be a number from 0 to 4294967295 (decimal or 0x hex).')}
+function calcIndex(hashText,sizeText){
+ var h=parseHash(hashText);
+ if(!/^\d{1,10}$/.test(sizeText.trim()))throw new Error('Pool size must be a whole number (for example 64).');
+ var n=BigInt(sizeText.trim());
+ if(n<1n||n>4294967296n)throw new Error('Pool size must be between 1 and 4294967296.');
+ return{hash:h,size:n,index:(h*n)>>32n}}
+function calcPublic(poolText,idxText){
+ var p=parseIp(poolText);
+ if(!p)throw new Error('Pool first IP is not a valid IPv4 address (example 103.115.24.64).');
+ if(!/^\d{1,10}$/.test(idxText.trim()))throw new Error('Index must be a whole number (for example 2).');
+ var i=BigInt(idxText.trim()),r=ipBig(p)+i;
+ if(r>4294967295n)throw new Error('Pool first IP + index goes past 255.255.255.255.');
+ return{first:ipBig(p),index:i,ip:bigIp(r)}}
+/*END*/
+
+var $=function(id){return document.getElementById(id)};
+function show(el,ok,lines){
+ el.className='out show '+(ok?'ok':'bad');
+ el.textContent='';
+ lines.forEach(function(l){var d=document.createElement('div');d.textContent=l[0];if(l[1])d.className=l[1];el.appendChild(d)})}
+function run(id,fn){
+ $(id).addEventListener('submit',function(e){e.preventDefault();fn()})}
+var last={};
+run('f1',function(){
+ try{var r=calcHash($('src').value,$('dst').value);last.hash=String(r.hash);
+  show($('o1'),true,[['Hash: '+r.hash,'big'],['Hex: 0x'+r.hash.toString(16).toUpperCase().padStart(8,'0'),'small'],
+   ['Source number: '+r.src+'  (0x'+r.src.toString(16).toUpperCase().padStart(8,'0')+')','small'],
+   ['Destination number (seed): '+r.dst+'  (0x'+r.dst.toString(16).toUpperCase().padStart(8,'0')+')','small']]);
+  $('use1').hidden=false}
+ catch(x){show($('o1'),false,[[x.message]]);$('use1').hidden=true}});
+run('f2',function(){
+ try{var r=calcIndex($('hash').value,$('size').value);last.index=String(r.index);
+  show($('o2'),true,[['Index: '+r.index,'big'],['= ('+r.hash+' \u00d7 '+r.size+') \u00bb 32, range 0 to '+(r.size-1n),'small']]);
+  $('use2').hidden=false}
+ catch(x){show($('o2'),false,[[x.message]]);$('use2').hidden=true}});
+run('f3',function(){
+ try{var r=calcPublic($('pool').value,$('idx').value);
+  show($('o3'),true,[['Public IP: '+r.ip,'big'],['= '+bigIp(r.first)+' + '+r.index,'small']])}
+ catch(x){show($('o3'),false,[[x.message]])}});
+$('use1').addEventListener('click',function(){$('hash').value=last.hash;$('hash').focus()});
+$('use2').addEventListener('click',function(){$('idx').value=last.index;$('idx').focus()});
+</script>
+</body>
+</html>
